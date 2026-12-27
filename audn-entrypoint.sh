@@ -16,6 +16,21 @@ for h in postgres redis localstack; do
   fi
 done
 
+# 1b. libpq (psycopg2) resolves hostnames via the C library, so it does NOT see the
+#     python-level sitecustomize alias and /etc/hosts may be read-only on the
+#     platform. Rewrite the compose service host in the DSN to 127.0.0.1 so the
+#     connection actually reaches the in-container postgres. Value is otherwise
+#     left untouched.
+if [ -n "${DATABASE_URL:-}" ]; then
+  export DATABASE_URL="$(printf '%s' "${DATABASE_URL}" \
+    | sed -e 's#@postgres:#@127.0.0.1:#g' -e 's#@postgres/#@127.0.0.1/#g' -e 's#@postgres$#@127.0.0.1#g')"
+  echo "audn: DATABASE_URL host normalised for libpq"
+fi
+export REDIS_HOST="${REDIS_HOST:-127.0.0.1}"
+case "${REDIS_HOST}" in
+  redis) export REDIS_HOST="127.0.0.1" ;;
+esac
+
 # 2. PostgreSQL (satisfies the hard boot-time TCP probe of postgres:5432)
 /usr/local/bin/audn-pg-init.sh || echo "audn: postgres bootstrap reported an error (continuing)"
 
@@ -34,7 +49,8 @@ if [ -n "${DATABASE_URL:-}" ]; then
   flask db upgrade || echo "audn: flask db upgrade failed"
 fi
 
-# 5. Serve. DEV=true -> the template's flask dev server (honours $PORT);
+# 5. Serve. DEV=true -> the template's flask dev server (honours $PORT and
+#    FLASK_DEBUG, which is what docker-compose.yml ships);
 #    otherwise uWSGI. Never the hardcoded 8080 from entrypoints/web.sh.
 if [ "${DEV:-false}" = "true" ]; then
   exec flask run --host 0.0.0.0 --port "${PORT}"
